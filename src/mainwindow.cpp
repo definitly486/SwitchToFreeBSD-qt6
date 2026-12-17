@@ -27,6 +27,8 @@ MainWindow::MainWindow(QWidget *parent)
       hostEdit_(new QLineEdit(this)),
       userEdit_(new QLineEdit(this)),
       keyEdit_(new QLineEdit(this)),
+      passwordEdit_(new QLineEdit(this)),
+      authMethodBox_(new QComboBox(this)),
       portEdit_(new QSpinBox(this)),
       rootCheck_(new QCheckBox(tr("Подключаюсь как root"), this)),
       distributionBox_(new QComboBox(this)),
@@ -49,6 +51,16 @@ MainWindow::MainWindow(QWidget *parent)
     hostEdit_->setPlaceholderText(tr("IP или имя FreeBSD-хоста"));
     userEdit_->setPlaceholderText(tr("SSH-пользователь"));
     keyEdit_->setPlaceholderText(tr("Пусто — использовать ssh-agent / стандартный ключ"));
+    authMethodBox_->addItem(tr("SSH-ключ"), QStringLiteral("key"));
+    authMethodBox_->addItem(tr("Пароль"), QStringLiteral("password"));
+    passwordEdit_->setPlaceholderText(tr("SSH-пароль"));
+    passwordEdit_->setEchoMode(QLineEdit::Password);
+    passwordEdit_->setEnabled(false);
+    connect(authMethodBox_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        const bool passwordMode = authMethodBox_->itemData(index).toString() == QStringLiteral("password");
+        passwordEdit_->setEnabled(passwordMode);
+        keyEdit_->setEnabled(!passwordMode);
+    });
     portEdit_->setRange(1, 65535);
     portEdit_->setValue(22);
 
@@ -62,7 +74,9 @@ MainWindow::MainWindow(QWidget *parent)
     form->addRow(tr("FreeBSD host:"), hostEdit_);
     form->addRow(tr("SSH user:"), userEdit_);
     form->addRow(tr("SSH port:"), portEdit_);
+    form->addRow(tr("Способ авторизации:"), authMethodBox_);
     form->addRow(tr("Private key:"), keyRow);
+    form->addRow(tr("SSH password:"), passwordEdit_);
     form->addRow(QString(), rootCheck_);
     layout->addLayout(form);
 
@@ -133,13 +147,17 @@ QString MainWindow::findScript() const
 
 QStringList MainWindow::sshOptions() const
 {
+    const bool passwordMode = authMethodBox_->currentData().toString() == QStringLiteral("password");
     QStringList args{
         QStringLiteral("-p"), QString::number(portEdit_->value()),
-        QStringLiteral("-o"), QStringLiteral("BatchMode=yes"),
+        QStringLiteral("-o"), QStringLiteral(passwordMode ? "BatchMode=no" : "BatchMode=yes"),
         QStringLiteral("-o"), QStringLiteral("StrictHostKeyChecking=accept-new"),
         QStringLiteral("-o"), QStringLiteral("ConnectTimeout=10")
     };
-    if (!keyEdit_->text().trimmed().isEmpty()) {
+    if (passwordMode) {
+        args << QStringLiteral("-o") << QStringLiteral("PreferredAuthentications=password,keyboard-interactive")
+             << QStringLiteral("-o") << QStringLiteral("PubkeyAuthentication=no");
+    } else if (!keyEdit_->text().trimmed().isEmpty()) {
         args << QStringLiteral("-i") << QDir::cleanPath(keyEdit_->text().trimmed());
     }
     return args;
@@ -225,6 +243,11 @@ void MainWindow::uploadScript(Operation operation)
         return;
     }
 
+    const bool passwordMode = authMethodBox_->currentData().toString() == QStringLiteral("password");
+    if (passwordMode && passwordEdit_->text().isEmpty()) {
+        QMessageBox::warning(this, tr("SSH"), tr("Введите SSH-пароль."));
+        return;
+    }
     operation_ = operation;
     QStringList args = sshOptions();
     args.removeAt(0); // scp uses -P, not -p
@@ -233,17 +256,40 @@ void MainWindow::uploadScript(Operation operation)
     output_->appendPlainText(tr("\nПередача скрипта на FreeBSD: %1").arg(remoteScript));
     status_->setText(tr("Передача скрипта по SCP..."));
     setRunning(true);
-    process_->start(QStringLiteral("scp"), args);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    QString program = QStringLiteral("scp");
+    if (passwordMode) {
+        env.insert(QStringLiteral("SSHPASS"), passwordEdit_->text());
+        program = QStringLiteral("sshpass");
+        args.prepend(QStringLiteral("scp"));
+        args.prepend(QStringLiteral("-e"));
+    }
+    process_->setProcessEnvironment(env);
+    process_->start(program, args);
 }
 
 void MainWindow::startSsh(const QString &remoteCommand, Operation operation)
 {
+    const bool passwordMode = authMethodBox_->currentData().toString() == QStringLiteral("password");
+    if (passwordMode && passwordEdit_->text().isEmpty()) {
+        QMessageBox::warning(this, tr("SSH"), tr("Введите SSH-пароль."));
+        return;
+    }
     operation_ = operation;
     QStringList args = sshOptions();
     args << target() << remoteCommand;
     status_->setText(operation == Operation::List ? tr("Подключение к FreeBSD...") : tr("Выполнение на FreeBSD..."));
     setRunning(true);
-    process_->start(QStringLiteral("ssh"), args);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    QString program = QStringLiteral("ssh");
+    if (passwordMode) {
+        env.insert(QStringLiteral("SSHPASS"), passwordEdit_->text());
+        program = QStringLiteral("sshpass");
+        args.prepend(QStringLiteral("ssh"));
+        args.prepend(QStringLiteral("-e"));
+    }
+    process_->setProcessEnvironment(env);
+    process_->start(program, args);
 }
 
 void MainWindow::runRemoteScript(Operation operation)
@@ -311,7 +357,7 @@ void MainWindow::processError(QProcess::ProcessError error)
         setRunning(false);
         operation_ = Operation::Idle;
         status_->setText(tr("Не удалось запустить ssh/scp"));
-        appendOutput(tr("Установите OpenSSH client в Linux (команды ssh и scp)."));
+        appendOutput(tr("Проверьте установку OpenSSH client (ssh/scp). Для авторизации по паролю также требуется sshpass."));
     }
 }
 
