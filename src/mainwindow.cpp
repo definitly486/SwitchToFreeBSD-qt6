@@ -33,6 +33,7 @@ MainWindow::MainWindow(QWidget *parent)
       connectButton_(new QPushButton(tr("Подключиться / обновить"), this)),
       onButton_(new QPushButton(tr("Включить Linux VM"), this)),
       offButton_(new QPushButton(tr("Выключить Linux VM"), this)),
+      rebootButton_(new QPushButton(tr("Перезагрузить FreeBSD"), this)),
       refreshButton_(new QPushButton(tr("Обновить дистрибутивы"), this)),
       output_(new QPlainTextEdit(this)),
       status_(new QLabel(tr("Не подключено"), this)),
@@ -78,6 +79,7 @@ MainWindow::MainWindow(QWidget *parent)
     auto *actions = new QHBoxLayout;
     actions->addWidget(onButton_);
     actions->addWidget(offButton_);
+    actions->addWidget(rebootButton_);
     layout->addLayout(actions);
 
     layout->addWidget(status_);
@@ -95,6 +97,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(refreshButton_, &QPushButton::clicked, this, &MainWindow::refreshDistributions);
     connect(onButton_, &QPushButton::clicked, this, &MainWindow::switchOn);
     connect(offButton_, &QPushButton::clicked, this, &MainWindow::switchOff);
+    connect(rebootButton_, &QPushButton::clicked, this, &MainWindow::rebootHost);
     connect(process_, &QProcess::readyReadStandardOutput, this, [this] {
         const QString text = QString::fromLocal8Bit(process_->readAllStandardOutput());
         if (operation_ == Operation::List) listOutput_ += text;
@@ -192,6 +195,22 @@ void MainWindow::switchOff()
     uploadScript(Operation::UploadOff);
 }
 
+void MainWindow::rebootHost()
+{
+    if (hostEdit_->text().trimmed().isEmpty() || userEdit_->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("SSH"), tr("Укажите FreeBSD host и SSH user."));
+        return;
+    }
+    if (QMessageBox::warning(this, tr("Перезагрузка FreeBSD"),
+                             tr("Перезагрузить FreeBSD-хост %1?\n\nБудет выполнена команда doas reboot.")
+                                 .arg(hostEdit_->text().trimmed()),
+                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) return;
+
+    output_->appendPlainText(tr("\nВыполняю на FreeBSD: doas reboot"));
+    startSsh(QStringLiteral("doas reboot"), Operation::Reboot);
+}
+
 void MainWindow::uploadScript(Operation operation)
 {
     if (process_->state() != QProcess::NotRunning) return;
@@ -271,6 +290,17 @@ void MainWindow::processFinished(int exitCode, QProcess::ExitStatus status)
         return;
     }
 
+    if (completed == Operation::Reboot) {
+        if (ok) {
+            status_->setText(tr("Команда перезагрузки отправлена"));
+            appendOutput(tr("Команда doas reboot выполнена. SSH-соединение будет разорвано при перезагрузке."));
+        } else {
+            status_->setText(tr("SSH завершён после запроса перезагрузки"));
+            appendOutput(tr("При перезагрузке SSH может оборваться до получения кода завершения. Проверьте доступность хоста через некоторое время."));
+        }
+        return;
+    }
+
     status_->setText(ok ? tr("Операция завершена") : tr("Ошибка (код %1)").arg(exitCode));
     appendOutput(ok ? tr("Команда завершилась успешно.") : tr("Команда завершилась с ошибкой. Проверьте вывод выше."));
 }
@@ -296,4 +326,5 @@ void MainWindow::setRunning(bool running)
     refreshButton_->setEnabled(!running);
     onButton_->setEnabled(!running);
     offButton_->setEnabled(!running);
+    rebootButton_->setEnabled(!running);
 }
