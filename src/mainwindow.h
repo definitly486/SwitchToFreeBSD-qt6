@@ -41,6 +41,8 @@ private:
     QLineEdit *hostEdit_;
     QLineEdit *userEdit_;
     QLineEdit *keyEdit_;
+    QLineEdit *passwordEdit_;
+    QComboBox *authMethodBox_;
     QSpinBox *portEdit_;
     QCheckBox *rootCheck_;
     QComboBox *distributionBox_;
