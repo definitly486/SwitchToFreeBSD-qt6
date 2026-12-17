@@ -1,154 +1,296 @@
 #include "mainwindow.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QVBoxLayout>
 #include <QWidget>
 
+namespace {
+const QString remoteScript = QStringLiteral("/tmp/SwitchToFreeBSD-switch_vm");
+}
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
+      hostEdit_(new QLineEdit(this)),
+      userEdit_(new QLineEdit(this)),
+      keyEdit_(new QLineEdit(this)),
+      portEdit_(new QSpinBox(this)),
+      rootCheck_(new QCheckBox(tr("Подключаюсь как root"), this)),
       distributionBox_(new QComboBox(this)),
+      connectButton_(new QPushButton(tr("Подключиться / обновить"), this)),
       onButton_(new QPushButton(tr("Включить Linux VM"), this)),
       offButton_(new QPushButton(tr("Выключить Linux VM"), this)),
-      refreshButton_(new QPushButton(tr("Обновить список"), this)),
+      refreshButton_(new QPushButton(tr("Обновить дистрибутивы"), this)),
       output_(new QPlainTextEdit(this)),
-      status_(new QLabel(tr("Готово"), this)),
+      status_(new QLabel(tr("Не подключено"), this)),
       process_(new QProcess(this))
 {
-    setWindowTitle(tr("SwitchToFreeBSD"));
-    resize(620, 430);
+    setWindowTitle(tr("SwitchToFreeBSD — SSH control"));
+    resize(720, 540);
 
     auto *central = new QWidget(this);
     auto *layout = new QVBoxLayout(central);
     auto *form = new QFormLayout;
-    distributionBox_->setEditable(true);
-    distributionBox_->setInsertPolicy(QComboBox::NoInsert);
-    form->addRow(tr("Дистрибутив:"), distributionBox_);
+
+    hostEdit_->setPlaceholderText(tr("IP или имя FreeBSD-хоста"));
+    userEdit_->setPlaceholderText(tr("SSH-пользователь"));
+    keyEdit_->setPlaceholderText(tr("Пусто — использовать ssh-agent / стандартный ключ"));
+    portEdit_->setRange(1, 65535);
+    portEdit_->setValue(22);
+
+    auto *keyRow = new QWidget(this);
+    auto *keyLayout = new QHBoxLayout(keyRow);
+    keyLayout->setContentsMargins(0, 0, 0, 0);
+    keyLayout->addWidget(keyEdit_, 1);
+    auto *browseKey = new QPushButton(tr("Ключ..."), this);
+    keyLayout->addWidget(browseKey);
+
+    form->addRow(tr("FreeBSD host:"), hostEdit_);
+    form->addRow(tr("SSH user:"), userEdit_);
+    form->addRow(tr("SSH port:"), portEdit_);
+    form->addRow(tr("Private key:"), keyRow);
+    form->addRow(QString(), rootCheck_);
     layout->addLayout(form);
 
-    auto *buttons = new QHBoxLayout;
-    buttons->addWidget(onButton_);
-    buttons->addWidget(offButton_);
-    buttons->addWidget(refreshButton_);
-    layout->addLayout(buttons);
+    auto *topButtons = new QHBoxLayout;
+    topButtons->addWidget(connectButton_);
+    topButtons->addWidget(refreshButton_);
+    layout->addLayout(topButtons);
+
+    auto *vmForm = new QFormLayout;
+    distributionBox_->setEditable(false);
+    vmForm->addRow(tr("Дистрибутив на FreeBSD:"), distributionBox_);
+    layout->addLayout(vmForm);
+
+    auto *actions = new QHBoxLayout;
+    actions->addWidget(onButton_);
+    actions->addWidget(offButton_);
+    layout->addLayout(actions);
+
     layout->addWidget(status_);
     output_->setReadOnly(true);
-    output_->setPlaceholderText(tr("Вывод выполняемого скрипта появится здесь..."));
+    output_->setPlaceholderText(tr("Здесь будет отображаться ход SSH/SCP и вывод скрипта на FreeBSD..."));
     layout->addWidget(output_, 1);
     setCentralWidget(central);
 
+    connect(browseKey, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Выбрать SSH private key"),
+                                                          QDir::homePath());
+        if (!path.isEmpty()) keyEdit_->setText(path);
+    });
+    connect(connectButton_, &QPushButton::clicked, this, &MainWindow::connectHost);
+    connect(refreshButton_, &QPushButton::clicked, this, &MainWindow::refreshDistributions);
     connect(onButton_, &QPushButton::clicked, this, &MainWindow::switchOn);
     connect(offButton_, &QPushButton::clicked, this, &MainWindow::switchOff);
-    connect(refreshButton_, &QPushButton::clicked, this, &MainWindow::refreshDistributions);
     connect(process_, &QProcess::readyReadStandardOutput, this, [this] {
-        output_->appendPlainText(QString::fromLocal8Bit(process_->readAllStandardOutput()).trimmed());
+        appendOutput(QString::fromLocal8Bit(process_->readAllStandardOutput()));
     });
     connect(process_, &QProcess::readyReadStandardError, this, [this] {
-        output_->appendPlainText(QString::fromLocal8Bit(process_->readAllStandardError()).trimmed());
+        appendOutput(QString::fromLocal8Bit(process_->readAllStandardError()));
     });
     connect(process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, &MainWindow::processFinished);
     connect(process_, &QProcess::errorOccurred, this, &MainWindow::processError);
-
-    refreshDistributions();
+    setRunning(false);
 }
 
-void MainWindow::refreshDistributions()
+QString MainWindow::target() const
 {
-    const QString selected = distributionBox_->currentText();
-    distributionBox_->clear();
-    QDir vmRoot(QStringLiteral("/ntfs-2TB/vm"));
-    const QStringList dirs = vmRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    distributionBox_->addItems(dirs);
-    if (!selected.isEmpty()) {
-        const int index = distributionBox_->findText(selected);
-        if (index >= 0) distributionBox_->setCurrentIndex(index);
-        else distributionBox_->setEditText(selected);
-    }
+    return userEdit_->text().trimmed() + QLatin1Char('@') + hostEdit_->text().trimmed();
 }
 
 QString MainWindow::findScript() const
 {
+    const QString installed = QStringLiteral(SWITCH_SCRIPT_INSTALL_DIR "/switch_vm");
     const QString besideApp = QDir(QCoreApplication::applicationDirPath())
                                   .filePath(QStringLiteral("../share/SwitchToFreeBSD/switch_vm"));
-    const QString installed = QStringLiteral(SWITCH_SCRIPT_INSTALL_DIR "/switch_vm");
     const QString sourceTree = QDir(QCoreApplication::applicationDirPath())
                                    .filePath(QStringLiteral("../scripts/switch_vm"));
-    for (const QString &path : {besideApp, installed, sourceTree}) {
+    for (const QString &path : {installed, besideApp, sourceTree}) {
         if (QFileInfo::exists(path) && QFileInfo(path).isFile())
             return QFileInfo(path).absoluteFilePath();
     }
     return {};
 }
 
+QStringList MainWindow::sshOptions() const
+{
+    QStringList args{
+        QStringLiteral("-p"), QString::number(portEdit_->value()),
+        QStringLiteral("-o"), QStringLiteral("BatchMode=yes"),
+        QStringLiteral("-o"), QStringLiteral("StrictHostKeyChecking=accept-new"),
+        QStringLiteral("-o"), QStringLiteral("ConnectTimeout=10")
+    };
+    if (!keyEdit_->text().trimmed().isEmpty()) {
+        args << QStringLiteral("-i") << QDir::cleanPath(keyEdit_->text().trimmed());
+    }
+    return args;
+}
+
+QString MainWindow::quoteRemote(const QString &value) const
+{
+    QString escaped = value;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+    return QLatin1Char('\'') + escaped + QLatin1Char('\'');
+}
+
+void MainWindow::connectHost()
+{
+    if (hostEdit_->text().trimmed().isEmpty() || userEdit_->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("SSH"), tr("Укажите адрес FreeBSD-хоста и SSH-пользователя."));
+        return;
+    }
+    refreshDistributions();
+}
+
+void MainWindow::refreshDistributions()
+{
+    if (process_->state() != QProcess::NotRunning) return;
+    if (hostEdit_->text().trimmed().isEmpty() || userEdit_->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("SSH"), tr("Сначала укажите FreeBSD host и SSH user."));
+        return;
+    }
+    const QString command = QStringLiteral("for d in /ntfs-2TB/vm/*; do [ -d \"$d\" ] && basename \"$d\"; done");
+    output_->clear();
+    startSsh(command, Operation::List);
+}
+
 void MainWindow::switchOn()
 {
     const QString distro = distributionBox_->currentText().trimmed();
     if (distro.isEmpty()) {
-        QMessageBox::warning(this, tr("Не выбран дистрибутив"), tr("Укажите имя дистрибутива."));
+        QMessageBox::warning(this, tr("Не выбран дистрибутив"), tr("Сначала получите список с FreeBSD-хоста."));
         return;
     }
     if (QMessageBox::question(this, tr("Подтверждение"),
-                              tr("Выполнить включение Linux VM для «%1»?\n\nСкрипт изменяет /boot/loader.conf и ссылку /bhyve/linux/linux.img.").arg(distro))
+                              tr("На FreeBSD-хосте выполнить switch_vm on %1?").arg(distro))
         != QMessageBox::Yes) return;
-    runScript({QStringLiteral("on"), distro});
+    uploadScript(Operation::UploadOn);
 }
 
 void MainWindow::switchOff()
 {
     if (QMessageBox::question(this, tr("Подтверждение"),
-                              tr("Выполнить выключение Linux VM?\nСкрипт изменит состояние linuxbox и /boot/loader.conf."))
+                              tr("На FreeBSD-хосте выполнить switch_vm off?"))
         != QMessageBox::Yes) return;
-    runScript({QStringLiteral("off")});
+    uploadScript(Operation::UploadOff);
 }
 
-void MainWindow::runScript(const QStringList &arguments)
+void MainWindow::uploadScript(Operation operation)
 {
     if (process_->state() != QProcess::NotRunning) return;
-    const QString script = findScript();
-    if (script.isEmpty()) {
+    const QString localScript = findScript();
+    if (localScript.isEmpty()) {
         QMessageBox::critical(this, tr("Скрипт не найден"),
-                              tr("Не найден switch_vm. Установите его вместе с приложением."));
+                              tr("В комплекте приложения не найден scripts/switch_vm."));
         return;
     }
-    output_->clear();
-    output_->appendPlainText(tr("Запуск: pkexec /bin/sh %1 %2")
-                                 .arg(script, arguments.join(QLatin1Char(' '))));
-    status_->setText(tr("Выполняется..."));
+    if (hostEdit_->text().trimmed().isEmpty() || userEdit_->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("SSH"), tr("Укажите FreeBSD host и SSH user."));
+        return;
+    }
+
+    operation_ = operation;
+    QStringList args = sshOptions();
+    args.removeAt(0); // scp uses -P, not -p
+    args.prepend(QStringLiteral("-P"));
+    args << localScript << (target() + QLatin1Char(':') + remoteScript);
+    output_->appendPlainText(tr("\nПередача скрипта на FreeBSD: %1").arg(remoteScript));
+    status_->setText(tr("Передача скрипта по SCP..."));
     setRunning(true);
-    QStringList pkexecArgs{QStringLiteral("/bin/sh"), script};
-    pkexecArgs.append(arguments);
-    process_->start(QStringLiteral("pkexec"), pkexecArgs);
+    process_->start(QStringLiteral("scp"), args);
+}
+
+void MainWindow::startSsh(const QString &remoteCommand, Operation operation)
+{
+    operation_ = operation;
+    QStringList args = sshOptions();
+    args << target() << remoteCommand;
+    status_->setText(operation == Operation::List ? tr("Подключение к FreeBSD...") : tr("Выполнение на FreeBSD..."));
+    setRunning(true);
+    process_->start(QStringLiteral("ssh"), args);
+}
+
+void MainWindow::runRemoteScript(Operation operation)
+{
+    QStringList command;
+    if (!rootCheck_->isChecked())
+        command << QStringLiteral("sudo") << QStringLiteral("-n");
+    command << QStringLiteral("/bin/sh") << remoteScript;
+    if (operation == Operation::UploadOn) {
+        command << QStringLiteral("on") << quoteRemote(distributionBox_->currentText().trimmed());
+        operation_ = Operation::RunOn;
+    } else {
+        command << QStringLiteral("off");
+        operation_ = Operation::RunOff;
+    }
+    startSsh(command.join(QLatin1Char(' ')), operation_);
 }
 
 void MainWindow::processFinished(int exitCode, QProcess::ExitStatus status)
 {
-    setRunning(false);
+    const Operation completed = operation_;
+    operation_ = Operation::Idle;
     const bool ok = status == QProcess::NormalExit && exitCode == 0;
-    status_->setText(ok ? tr("Завершено успешно") : tr("Ошибка выполнения (код %1)").arg(exitCode));
-    output_->appendPlainText(ok ? tr("\nГотово.") : tr("\nКоманда завершилась с ошибкой."));
+
+    if (ok && (completed == Operation::UploadOn || completed == Operation::UploadOff)) {
+        appendOutput(tr("Скрипт передан. Запускаю его на FreeBSD..."));
+        runRemoteScript(completed);
+        return;
+    }
+
+    setRunning(false);
+    if (completed == Operation::List && ok) {
+        const QString current = distributionBox_->currentText();
+        distributionBox_->clear();
+        const QStringList lines = output_->toPlainText().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        for (const QString &line : lines) {
+            const QString item = line.trimmed();
+            if (!item.isEmpty() && !item.startsWith(QLatin1Char('$')))
+                distributionBox_->addItem(item);
+        }
+        const int index = distributionBox_->findText(current);
+        if (index >= 0) distributionBox_->setCurrentIndex(index);
+        status_->setText(tr("Подключено к FreeBSD"));
+        appendOutput(tr("Список дистрибутивов обновлён."));
+        return;
+    }
+
+    status_->setText(ok ? tr("Операция завершена") : tr("Ошибка (код %1)").arg(exitCode));
+    appendOutput(ok ? tr("Команда завершилась успешно.") : tr("Команда завершилась с ошибкой. Проверьте вывод выше."));
 }
 
 void MainWindow::processError(QProcess::ProcessError error)
 {
     if (error == QProcess::FailedToStart) {
         setRunning(false);
-        status_->setText(tr("Не удалось запустить pkexec"));
-        output_->appendPlainText(tr("Проверьте, что установлен polkit и доступна команда pkexec."));
+        operation_ = Operation::Idle;
+        status_->setText(tr("Не удалось запустить ssh/scp"));
+        appendOutput(tr("Установите OpenSSH client в Linux (команды ssh и scp)."));
     }
+}
+
+void MainWindow::appendOutput(const QString &text)
+{
+    if (!text.isEmpty()) output_->moveCursor(QTextCursor::End), output_->insertPlainText(text);
 }
 
 void MainWindow::setRunning(bool running)
 {
+    connectButton_->setEnabled(!running);
+    refreshButton_->setEnabled(!running);
     onButton_->setEnabled(!running);
     offButton_->setEnabled(!running);
-    refreshButton_->setEnabled(!running);
 }
