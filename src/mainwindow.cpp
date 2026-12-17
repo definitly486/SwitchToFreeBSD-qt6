@@ -96,7 +96,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(onButton_, &QPushButton::clicked, this, &MainWindow::switchOn);
     connect(offButton_, &QPushButton::clicked, this, &MainWindow::switchOff);
     connect(process_, &QProcess::readyReadStandardOutput, this, [this] {
-        appendOutput(QString::fromLocal8Bit(process_->readAllStandardOutput()));
+        const QString text = QString::fromLocal8Bit(process_->readAllStandardOutput());
+        if (operation_ == Operation::List) listOutput_ += text;
+        appendOutput(text);
     });
     connect(process_, &QProcess::readyReadStandardError, this, [this] {
         appendOutput(QString::fromLocal8Bit(process_->readAllStandardError()));
@@ -164,6 +166,7 @@ void MainWindow::refreshDistributions()
         return;
     }
     const QString command = QStringLiteral("for d in /ntfs-2TB/vm/*; do [ -d \"$d\" ] && basename \"$d\"; done");
+    listOutput_.clear();
     output_->clear();
     startSsh(command, Operation::List);
 }
@@ -256,11 +259,10 @@ void MainWindow::processFinished(int exitCode, QProcess::ExitStatus status)
     if (completed == Operation::List && ok) {
         const QString current = distributionBox_->currentText();
         distributionBox_->clear();
-        const QStringList lines = output_->toPlainText().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const QStringList lines = listOutput_.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
         for (const QString &line : lines) {
             const QString item = line.trimmed();
-            if (!item.isEmpty() && !item.startsWith(QLatin1Char('$')))
-                distributionBox_->addItem(item);
+            if (!item.isEmpty()) distributionBox_->addItem(item);
         }
         const int index = distributionBox_->findText(current);
         if (index >= 0) distributionBox_->setCurrentIndex(index);
