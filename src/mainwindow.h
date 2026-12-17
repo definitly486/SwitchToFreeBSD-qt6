@@ -22,11 +22,12 @@ private slots:
     void refreshDistributions();
     void switchOn();
     void switchOff();
+    void rebootHost();
     void processFinished(int exitCode, QProcess::ExitStatus status);
     void processError(QProcess::ProcessError error);
 
 private:
-    enum class Operation { Idle, List, UploadOn, UploadOff, RunOn, RunOff };
+    enum class Operation { Idle, List, UploadOn, UploadOff, RunOn, RunOff, Reboot };
     QString target() const;
     QString findScript() const;
     QStringList sshOptions() const;
@@ -46,6 +47,7 @@ private:
     QPushButton *connectButton_;
     QPushButton *onButton_;
     QPushButton *offButton_;
+    QPushButton *rebootButton_;
     QPushButton *refreshButton_;
     QPlainTextEdit *output_;
     QLabel *status_;
