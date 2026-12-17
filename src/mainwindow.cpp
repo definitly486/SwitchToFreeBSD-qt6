@@ -150,7 +150,7 @@ QStringList MainWindow::sshOptions() const
     const bool passwordMode = authMethodBox_->currentData().toString() == QStringLiteral("password");
     QStringList args{
         QStringLiteral("-p"), QString::number(portEdit_->value()),
-        QStringLiteral("-o"), QStringLiteral(passwordMode ? "BatchMode=no" : "BatchMode=yes"),
+        QStringLiteral("-o"), QString::fromLatin1(passwordMode ? "BatchMode=no" : "BatchMode=yes"),
         QStringLiteral("-o"), QStringLiteral("StrictHostKeyChecking=accept-new"),
         QStringLiteral("-o"), QStringLiteral("ConnectTimeout=10")
     };
