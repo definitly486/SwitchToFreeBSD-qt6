@@ -1,26 +1,29 @@
 # SwitchToFreeBSD-qt6
 
-Qt 6 Widgets GUI for running the existing `switch_vm` script locally on a FreeBSD host.
+Qt 6 desktop application intended to run **inside the Linux VM** and control a **remote FreeBSD host** over SSH.
 
-The application does not reimplement the VM switching logic: it invokes the bundled script through `pkexec` and displays its output.
+## How it works
 
-## Features
+1. The GUI runs on Linux and connects to the FreeBSD host with OpenSSH.
+2. It reads the distribution directories from `/ntfs-2TB/vm` on the FreeBSD host.
+3. Before each operation, it copies the bundled `scripts/switch_vm` to `/tmp/SwitchToFreeBSD-switch_vm` on the host using SCP.
+4. It executes that script remotely on FreeBSD:
+   - `switch_vm on <distribution>`
+   - `switch_vm off`
 
-- Discovers distributions from `/ntfs-2TB/vm` (directory name is used as the distribution name).
-- Starts a selected distribution with `switch_vm on <distribution>`.
-- Stops the Linux VM with `switch_vm off`.
-- Shows stdout/stderr and asks for confirmation before running commands.
+The script is not executed locally on Linux. Its logic is bundled as supplied.
 
-## Requirements on the FreeBSD host
+## Linux requirements
 
-- FreeBSD with Qt 6 Widgets.
-- `pkexec`, a configured polkit policy/agent, and the commands used by the original script (`service`, `efivar`, `gsed`, `grep`, `awk`).
-- The paths and configuration expected by the original script.
+- Qt 6 Widgets development package
+- CMake, Ninja or Make, and a C++17 compiler
+- OpenSSH client (`ssh` and `scp`)
 
-Install build dependencies (package names can vary by FreeBSD release):
+Ubuntu/Debian example:
 
 ```sh
-pkg install qt6-base cmake ninja
+sudo apt update
+sudo apt install build-essential cmake ninja-build qt6-base-dev openssh-client
 ```
 
 ## Build
@@ -31,8 +34,20 @@ cmake --build build --parallel
 sudo cmake --install build
 ```
 
-The application installs to `/usr/local/bin/SwitchToFreeBSD`; the script installs to `/usr/local/share/SwitchToFreeBSD/switch_vm`.
+## SSH setup
+
+Use SSH public-key authentication from the Linux VM to the FreeBSD host. Test it first:
+
+```sh
+ssh user@FREEBSD_HOST
+```
+
+In the application, enter the host, SSH user, port, and optionally the private-key path. Check **Подключаюсь как root** when the SSH account is root.
+
+For a non-root SSH account, configure passwordless sudo for the exact remote script invocation (the application uses `sudo -n`); alternatively connect directly as root. The app deliberately does not collect or store SSH passwords.
+
+On first connection, OpenSSH will accept and save the host key using `StrictHostKeyChecking=accept-new`.
 
 ## GitHub Actions
 
-`.github/workflows/build.yml` builds a Linux x86_64 CI binary on Ubuntu 24.04 and uploads a tar.gz artifact. This validates the Qt application build; the bundled control script is intended to run on FreeBSD.
+The workflow builds the Linux Qt 6 application and uploads a tar.gz artifact. The app controls FreeBSD remotely; it is not a FreeBSD-native GUI.
