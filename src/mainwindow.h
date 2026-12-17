@@ -51,4 +51,5 @@ private:
     QLabel *status_;
     QProcess *process_;
     Operation operation_ = Operation::Idle;
+    QString listOutput_;
 };
