@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCloseEvent>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -13,6 +14,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSettings>
 #include <QSpinBox>
 #include <QTextCursor>
 #include <QVBoxLayout>
@@ -132,6 +134,20 @@ MainWindow::MainWindow(QWidget *parent)
     connect(process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, &MainWindow::processFinished);
     connect(process_, &QProcess::errorOccurred, this, &MainWindow::processError);
+
+    // Restore non-secret connection settings from the previous run.
+    QSettings settings(QStringLiteral("definitly486"), QStringLiteral("SwitchToFreeBSD"));
+    hostEdit_->setText(settings.value(QStringLiteral("ssh/host")).toString());
+    userEdit_->setText(settings.value(QStringLiteral("ssh/user")).toString());
+    portEdit_->setValue(settings.value(QStringLiteral("ssh/port"), 22).toInt());
+    const QString authMethod = settings.value(QStringLiteral("ssh/authMethod"), QStringLiteral("key")).toString();
+    const int authIndex = authMethodBox_->findData(authMethod);
+    if (authIndex >= 0) authMethodBox_->setCurrentIndex(authIndex);
+    keyEdit_->setText(settings.value(QStringLiteral("ssh/privateKey")).toString());
+    rootCheck_->setChecked(settings.value(QStringLiteral("ssh/root"), false).toBool());
+    const QString distribution = settings.value(QStringLiteral("vm/distribution")).toString();
+    if (!distribution.isEmpty()) distributionBox_->setCurrentText(distribution);
+
     setRunning(false);
 }
 
@@ -382,4 +398,19 @@ void MainWindow::setRunning(bool running)
     onButton_->setEnabled(!running);
     offButton_->setEnabled(!running);
     rebootButton_->setEnabled(!running);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    // Do not persist the SSH password: QSettings is not a secure secret store.
+    QSettings settings(QStringLiteral("definitly486"), QStringLiteral("SwitchToFreeBSD"));
+    settings.setValue(QStringLiteral("ssh/host"), hostEdit_->text().trimmed());
+    settings.setValue(QStringLiteral("ssh/user"), userEdit_->text().trimmed());
+    settings.setValue(QStringLiteral("ssh/port"), portEdit_->value());
+    settings.setValue(QStringLiteral("ssh/authMethod"), authMethodBox_->currentData().toString());
+    settings.setValue(QStringLiteral("ssh/privateKey"), keyEdit_->text().trimmed());
+    settings.setValue(QStringLiteral("ssh/root"), rootCheck_->isChecked());
+    settings.setValue(QStringLiteral("vm/distribution"), distributionBox_->currentText());
+    settings.sync();
+    QMainWindow::closeEvent(event);
 }
