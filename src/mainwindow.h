@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QMainWindow>
+
+class QCloseEvent;
 #include <QProcess>
 
 class QLineEdit;
@@ -16,6 +18,9 @@ class MainWindow final : public QMainWindow
     Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     void connectHost();
