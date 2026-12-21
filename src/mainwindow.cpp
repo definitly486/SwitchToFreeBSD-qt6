@@ -55,12 +55,6 @@ MainWindow::MainWindow(QWidget *parent)
     authMethodBox_->addItem(tr("Пароль"), QStringLiteral("password"));
     passwordEdit_->setPlaceholderText(tr("SSH-пароль"));
     passwordEdit_->setEchoMode(QLineEdit::Password);
-    passwordEdit_->setEnabled(false);
-    connect(authMethodBox_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
-        const bool passwordMode = authMethodBox_->itemData(index).toString() == QStringLiteral("password");
-        passwordEdit_->setEnabled(passwordMode);
-        keyEdit_->setEnabled(!passwordMode);
-    });
     portEdit_->setRange(1, 65535);
     portEdit_->setValue(22);
 
@@ -70,6 +64,21 @@ MainWindow::MainWindow(QWidget *parent)
     keyLayout->addWidget(keyEdit_, 1);
     auto *browseKey = new QPushButton(tr("Ключ..."), this);
     keyLayout->addWidget(browseKey);
+
+    // Update both authentication inputs whenever the selected method changes.
+    // Handle currentIndexChanged (programmatic changes) and activated (user selection).
+    const auto updateAuthUi = [this, browseKey] {
+        const bool passwordMode =
+            authMethodBox_->currentData().toString() == QStringLiteral("password");
+        passwordEdit_->setEnabled(passwordMode);
+        keyEdit_->setEnabled(!passwordMode);
+        browseKey->setEnabled(!passwordMode);
+    };
+    connect(authMethodBox_, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [updateAuthUi](int) { updateAuthUi(); });
+    connect(authMethodBox_, qOverload<int>(&QComboBox::activated),
+            this, [updateAuthUi](int) { updateAuthUi(); });
+    updateAuthUi();
 
     form->addRow(tr("FreeBSD host:"), hostEdit_);
     form->addRow(tr("SSH user:"), userEdit_);
